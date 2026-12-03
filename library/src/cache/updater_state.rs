@@ -596,7 +596,10 @@ impl UpdaterState {
         ) {
             return None;
         }
-        Some(self.lifecycle.installed_artifact_path(n))
+        // Resolved, not assumed `dlc.vmcode`: a fork `dlc.assets` patch answers
+        // `patches/N/dlc.assets`, from which the engine derives the patch dir
+        // while declining to load it as a snapshot (same as `patch_info`).
+        Some(self.lifecycle.resolved_artifact_path(n))
     }
 
     /// Patched assets directory for the boot. After `prepare_next_boot` ran in
@@ -1124,6 +1127,41 @@ mod tests {
         // running and no assets dir is served.
         assert!(state.running_patch().is_none());
         assert!(state.next_boot_patch_assets_dir().is_none());
+        crate::config::testing_reset_config();
+    }
+
+    #[serial]
+    #[test]
+    fn legacy_next_path_resolves_a_fork_assets_kind_patch() {
+        use crate::cache::lifecycle::PatchKind;
+        crate::config::testing_reset_config();
+        let tmp = TempDir::new().unwrap();
+        let mut state = load(&tmp, "1.0.0+1");
+        let path = state
+            .lifecycle
+            .installed_artifact_path_for(1, PatchKind::Assets);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"zip").unwrap();
+        state
+            .lifecycle
+            .write_state(
+                1,
+                &PatchState::Installed {
+                    signature: None,
+                    size: 3,
+                    has_code_artifact: true,
+                },
+            )
+            .unwrap();
+        state.lifecycle.promote_to_next_boot(1, None).unwrap();
+        state.save().unwrap();
+
+        // Legacy flow: validate, then ask for the next-boot path.
+        state.validate_next_boot_patch().unwrap();
+        let next = state.next_boot_patch_code_path().unwrap();
+        assert_eq!(next, path);
+        assert!(next.exists());
+        assert!(!next.to_string_lossy().ends_with("dlc.vmcode"));
         crate::config::testing_reset_config();
     }
 
