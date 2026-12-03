@@ -603,6 +603,11 @@ impl UpdaterState {
     /// this process the answer is the PREPARED patch's (the one attributed and
     /// executed, possibly a fallback), never the on-disk pointer, which an
     /// update can have moved since. Before that, the pointer (legacy flow).
+    ///
+    /// This is the upstream manifest mechanism (`patches/N/assets/files`). The
+    /// fork's own `PatchKind::Assets` payload (`dlc.assets`, unpacked to
+    /// `patches/N/flutter_assets`) is a different mechanism: the engine derives
+    /// that directory from the returned patch path, so it returns `None` here.
     pub fn next_boot_patch_assets_dir(&self) -> Option<PathBuf> {
         let n = if crate::config::boot_prepared() {
             crate::config::running_patch_number()?
@@ -657,12 +662,28 @@ impl UpdaterState {
 
         // Read the pointer only AFTER validation has had its say.
         let selected = self.next_boot_patch();
-        self.set_running_patch(selected.as_ref().map(|p| p.number));
+        // The process boots base code unless this finishes: a prepare that
+        // errors must not leave the running patch (and so the assets dir)
+        // naming a patch the engine was told nothing about.
+        self.set_running_patch(None);
         crate::config::set_boot_prepared();
         if let Some(patch) = &selected {
             self.record_boot_start_for_patch(patch.number)?;
+            self.set_running_patch(Some(patch.number));
         }
-        Ok((selected, rejected))
+        // An upstream-style asset-only patch has no code artifact: it is the
+        // running patch (its assets are served) but there is no code path to
+        // hand the engine, which then boots the base release's code.
+        let code_less = selected.as_ref().is_some_and(|p| {
+            matches!(
+                self.lifecycle.read_state(p.number),
+                Some(PatchState::Installed {
+                    has_code_artifact: false,
+                    ..
+                })
+            )
+        });
+        Ok((if code_less { None } else { selected }, rejected))
     }
 
     /// Removes the artifacts for `patch_number`, clears the boot breadcrumb
@@ -953,6 +974,157 @@ mod tests {
     /// SIGNATURE reason -- the Arm C device defect -- rather than a size one.
     fn reopen_strict(tmp: &TempDir) -> UpdaterState {
         load_with_verification(tmp, Some(TEST_PUBLIC_KEY), PatchVerificationMode::Strict)
+    }
+
+    // ---- prepare_next_boot and the assets dir ---------------------------------
+
+    const ASSET_HASH: &str = "68e656b251e67e8358bef8483ab0d51c6619f3e7a1a9f0e75838d41ff368f728";
+
+    /// Writes an upstream-style asset manifest and its one file for patch `n`.
+    /// With `write_file` false the manifest names a file that is missing, which
+    /// boot validation rejects.
+    fn write_assets(state: &UpdaterState, n: usize, write_file: bool) {
+        let dir = state.lifecycle.installed_assets_dir(n);
+        let files = crate::cache::asset_manifest::asset_files_path(&dir);
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(
+            crate::cache::asset_manifest::manifest_path(&dir),
+            format!(r#"{{"version":1,"assets":{{"a.txt":{{"hash":"{ASSET_HASH}","size":13}}}}}}"#),
+        )
+        .unwrap();
+        if write_file {
+            std::fs::write(files.join("a.txt"), b"hello, world!").unwrap();
+        }
+    }
+
+    /// An upstream-style asset-only patch: no code artifact, a manifest and files.
+    fn install_asset_only(state: &mut UpdaterState, n: usize) {
+        state
+            .lifecycle
+            .write_state(
+                n,
+                &PatchState::Installed {
+                    signature: None,
+                    size: 0,
+                    has_code_artifact: false,
+                },
+            )
+            .unwrap();
+        write_assets(state, n, true);
+        state.save().unwrap();
+    }
+
+    fn assets_dir_patch(state: &UpdaterState) -> Option<String> {
+        state.next_boot_patch_assets_dir().map(|d| {
+            d.components()
+                .rev()
+                .nth(2)
+                .unwrap()
+                .as_os_str()
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    #[serial]
+    #[test]
+    fn prepare_for_an_asset_only_patch_returns_no_code_path_but_serves_its_assets() {
+        crate::config::testing_reset_config();
+        let tmp = TempDir::new().unwrap();
+        let mut state = load(&tmp, "1.0.0+1");
+        install_asset_only(&mut state, 1);
+        state.lifecycle.promote_to_next_boot(1, None).unwrap();
+
+        // No path: the engine boots the base release's code.
+        assert!(state.prepare_next_boot().unwrap().is_none());
+        // But the patch is the running one and the breadcrumb is set.
+        assert_eq!(state.running_patch().map(|p| p.number), Some(1));
+        assert_eq!(state.lifecycle.pointers().currently_booting_patch, Some(1));
+        assert_eq!(assets_dir_patch(&state).as_deref(), Some("1"));
+
+        // An update moving the pointer does not move the answer.
+        install_asset_only(&mut state, 2);
+        state.lifecycle.promote_to_next_boot(2, Some(1)).unwrap();
+        assert_eq!(assets_dir_patch(&state).as_deref(), Some("1"));
+        crate::config::testing_reset_config();
+    }
+
+    #[serial]
+    #[test]
+    fn assets_dir_follows_a_fallback_to_an_older_patch() {
+        crate::config::testing_reset_config();
+        let tmp = TempDir::new().unwrap();
+        let mut state = load(&tmp, "1.0.0+1");
+        install(&mut state, &tmp, 1);
+        write_assets(&state, 1, true);
+        state.lifecycle.promote_to_next_boot(1, None).unwrap();
+        assert_eq!(
+            state.prepare_next_boot().unwrap().map(|p| p.number),
+            Some(1)
+        );
+        state.record_boot_success().unwrap();
+
+        // Patch 2 is newer but its asset file is missing, so it is rejected.
+        install(&mut state, &tmp, 2);
+        write_assets(&state, 2, false);
+        state.lifecycle.promote_to_next_boot(2, Some(1)).unwrap();
+        let selected = state.prepare_next_boot().unwrap();
+        assert_eq!(selected.map(|p| p.number), Some(1));
+        assert_eq!(state.running_patch().map(|p| p.number), Some(1));
+        assert_eq!(assets_dir_patch(&state).as_deref(), Some("1"));
+        crate::config::testing_reset_config();
+    }
+
+    #[serial]
+    #[test]
+    fn assets_dir_is_none_after_a_fallback_to_the_base_release() {
+        crate::config::testing_reset_config();
+        let tmp = TempDir::new().unwrap();
+        let mut state = load(&tmp, "1.0.0+1");
+        install(&mut state, &tmp, 1);
+        write_assets(&state, 1, false);
+        state.lifecycle.promote_to_next_boot(1, None).unwrap();
+        assert!(state.prepare_next_boot().unwrap().is_none());
+        assert!(state.running_patch().is_none());
+        assert!(state.next_boot_patch_assets_dir().is_none());
+
+        // A valid patch landing later moves the pointer, not this boot.
+        install(&mut state, &tmp, 2);
+        write_assets(&state, 2, true);
+        state.lifecycle.promote_to_next_boot(2, None).unwrap();
+        assert!(state.next_boot_patch_assets_dir().is_none());
+        crate::config::testing_reset_config();
+    }
+
+    #[cfg(unix)]
+    #[serial]
+    #[test]
+    fn a_failed_breadcrumb_write_leaves_no_running_patch_or_assets_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::config::testing_reset_config();
+        let tmp = TempDir::new().unwrap();
+        let mut state = load(&tmp, "1.0.0+1");
+        install(&mut state, &tmp, 1);
+        write_assets(&state, 1, true);
+        state.lifecycle.promote_to_next_boot(1, None).unwrap();
+
+        // Reads and validation still work; writing pointers.json does not.
+        let root = tmp.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = state.prepare_next_boot();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if result.is_ok() && unsafe { libc::geteuid() } == 0 {
+            // Root: the permission bits do not bind, so the failure cannot be
+            // provoked here.
+            crate::config::testing_reset_config();
+            return;
+        }
+        assert!(result.is_err(), "the breadcrumb write was expected to fail");
+        // The engine was told nothing, so it boots base code: no patch is
+        // running and no assets dir is served.
+        assert!(state.running_patch().is_none());
+        assert!(state.next_boot_patch_assets_dir().is_none());
+        crate::config::testing_reset_config();
     }
 
     // ---- prepare_next_boot ---------------------------------------------------

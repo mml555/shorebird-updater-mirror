@@ -7886,60 +7886,6 @@ mod host_field_tests {
 
     #[serial]
     #[test]
-    fn assets_dir_follows_the_prepared_boot_not_the_moved_pointer() {
-        use crate::cache::{asset_manifest, lifecycle::PatchState};
-        use crate::updater::tests::init_for_testing;
-
-        let tmp = TempDir::new().unwrap();
-        init_for_testing(&tmp, None);
-        let install = |lc: &mut crate::cache::lifecycle::PatchLifecycle, n: usize| {
-            lc.write_state(
-                n,
-                &PatchState::Installed {
-                    signature: None,
-                    size: 0,
-                    has_code_artifact: false,
-                },
-            )
-            .unwrap();
-            let dir = lc.installed_assets_dir(n);
-            std::fs::create_dir_all(asset_manifest::asset_files_path(&dir)).unwrap();
-            std::fs::write(
-                asset_manifest::manifest_path(&dir),
-                r#"{"version":1,"assets":{"a.txt":{"hash":"68e656b251e67e8358bef8483ab0d51c6619f3e7a1a9f0e75838d41ff368f728","size":13}}}"#,
-            )
-            .unwrap();
-            std::fs::write(
-                asset_manifest::asset_files_path(&dir).join("a.txt"),
-                b"hello, world!",
-            )
-            .unwrap();
-        };
-        crate::with_mut_state(|state| {
-            install(state.lifecycle_mut(), 1);
-            state.lifecycle_mut().promote_to_next_boot(1, None)
-        })
-        .unwrap();
-        let prepared = super::prepare_next_boot().unwrap().unwrap();
-        assert_eq!(prepared.number, 1);
-
-        // An update lands after the boot was prepared and moves the pointer.
-        crate::with_mut_state(|state| {
-            install(state.lifecycle_mut(), 2);
-            state.lifecycle_mut().promote_to_next_boot(2, Some(1))
-        })
-        .unwrap();
-        assert_eq!(super::next_boot_patch().unwrap().unwrap().number, 2);
-
-        let dir = super::next_boot_patch_assets_dir().unwrap().unwrap();
-        assert!(
-            dir.ends_with("patches/1/assets/files") || dir.ends_with(r"patches\1\assets\files"),
-            "{dir:?}"
-        );
-    }
-
-    #[serial]
-    #[test]
     fn asset_install_verifies_reuses_and_rejects_bad_offers() {
         use crate::network::{testing_set_network_hooks, DownloadResult};
         use crate::{UpdateError, UpdateStatus};
