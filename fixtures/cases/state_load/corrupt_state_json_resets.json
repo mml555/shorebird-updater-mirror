@@ -48,7 +48,8 @@
                 "release_version": "1.0.0+1",
                 "timestamp": "<number>",
                 "message": "client_id_regenerated: reason=corrupt_state",
-                "kind": "client_id_regenerated"
+                "kind": "client_id_regenerated",
+                "updater_revision": "<string>"
               }
             ]
           }
