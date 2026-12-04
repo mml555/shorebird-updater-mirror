@@ -607,7 +607,8 @@ impl UpdaterState {
     /// executed, possibly a fallback), never the on-disk pointer, which an
     /// update can have moved since. Before that, the pointer (legacy flow).
     ///
-    /// This is the upstream manifest mechanism (`patches/N/assets/files`). The
+    /// This is the upstream manifest mechanism (`patches/N/assets`, holding
+    /// `manifest.json` and `files/`, which is what the engine's resolver opens). The
     /// fork's own `PatchKind::Assets` payload (`dlc.assets`, unpacked to
     /// `patches/N/flutter_assets`) is a different mechanism: the engine derives
     /// that directory from the returned patch path, so it returns `None` here.
@@ -617,7 +618,7 @@ impl UpdaterState {
         } else {
             self.lifecycle.pointers().next_boot_patch?
         };
-        self.lifecycle.installed_assets_files_dir(n)
+        self.lifecycle.installed_assets_root(n)
     }
 
     /// Validates that `next_boot_patch` is bootable. On failure, marks
@@ -1021,7 +1022,7 @@ mod tests {
         state.next_boot_patch_assets_dir().map(|d| {
             d.components()
                 .rev()
-                .nth(2)
+                .nth(1)
                 .unwrap()
                 .as_os_str()
                 .to_string_lossy()
