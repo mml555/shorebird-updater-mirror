@@ -8253,7 +8253,7 @@ mod host_field_tests {
         assert!(super::next_boot_patch_assets_dir()
             .unwrap()
             .unwrap()
-            .ends_with(std::path::Path::new("patches/2/assets/files")));
+            .ends_with(std::path::Path::new("patches/2/assets")));
 
         // Patch 1, the booted fallback, offered again over the never-booted 2
         // is made next boot from disk: its manifest hashes to the offer, so
@@ -8265,7 +8265,7 @@ mod host_field_tests {
         assert!(super::next_boot_patch_assets_dir()
             .unwrap()
             .unwrap()
-            .ends_with(std::path::Path::new("patches/1/assets/files")));
+            .ends_with(std::path::Path::new("patches/1/assets")));
         assert_eq!(asset(), BLOB);
         assert_eq!(super::update(None).unwrap(), UpdateStatus::NoUpdate);
 
