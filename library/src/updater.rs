@@ -1426,8 +1426,17 @@ fn reselect_installed_patch(
             }
         },
     };
+    // An assets-only patch keeps its downloaded archive as `dlc.assets` (the
+    // offered hash names those bytes), a code patch its inflated `dlc.vmcode`.
+    let kind = match patch.kind {
+        PatchPayloadKind::Code => PatchKind::Code,
+        PatchPayloadKind::Assets => PatchKind::Assets,
+        PatchPayloadKind::Unknown => {
+            anyhow::bail!("Patch {} has an unsupported payload kind", patch.number)
+        }
+    };
     let matches_offer = matches_part(
-        lifecycle::installed_artifact_path(storage_dir, patch.number),
+        lifecycle::installed_artifact_path_for(storage_dir, patch.number, kind),
         patch.hash.as_deref(),
     ) && matches_part(
         manifest_path(&lifecycle::installed_assets_dir(storage_dir, patch.number)),
@@ -5147,6 +5156,91 @@ patch_verification: bogus_mode
             )?;
             state.lifecycle_mut().promote_to_next_boot(2, None)?;
             assert_eq!(state.next_boot_patch().map(|p| p.number), Some(2));
+            Ok(())
+        })
+    }
+
+    /// An assets-only patch keeps its archive as `dlc.assets`, and the offered
+    /// hash names those bytes, so reselect verifies that file, not
+    /// `dlc.vmcode`: no re-download, for the running patch or any other.
+    #[serial]
+    #[test]
+    fn reselect_verifies_an_assets_only_patch_by_its_own_artifact() -> anyhow::Result<()> {
+        use std::io::Write;
+        let tmp_dir = TempDir::new().unwrap();
+        init_offering_signature(&tmp_dir, "", None);
+        let zip_path = tmp_dir.path().join("offer.zip");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path)?);
+            zip.start_file("a.txt", zip::write::SimpleFileOptions::default())?;
+            zip.write_all(b"patched")?;
+            zip.finish()?;
+        }
+        let zip_hash = crate::cache::hash_file(&zip_path)?;
+        let zip_bytes = std::fs::read(&zip_path)?;
+        static ZIP: std::sync::Mutex<(String, Vec<u8>)> =
+            std::sync::Mutex::new((String::new(), Vec::new()));
+        *ZIP.lock().unwrap() = (zip_hash, zip_bytes);
+        testing_set_network_hooks(
+            |_url, _request| {
+                Ok(PatchCheckResponse {
+                    patch_available: true,
+                    patch: Some(Patch {
+                        number: 1,
+                        hash: Some(ZIP.lock().unwrap().0.clone()),
+                        download_url: Some("http://example.com/patch/1".to_string()),
+                        hash_signature: None,
+                        kind: crate::network::PatchPayloadKind::Assets,
+                        asset_manifest: None,
+                    }),
+                    rolled_back_patch_numbers: None,
+                    crash_reporting_enabled: false,
+                })
+            },
+            |_url, dest: &Path, _resume_from: u64| {
+                DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let bytes = ZIP.lock().unwrap().1.clone();
+                std::fs::write(dest, &bytes)?;
+                Ok(crate::network::DownloadResult {
+                    total_bytes: bytes.len() as u64,
+                    content_length: Some(bytes.len() as u64),
+                })
+            },
+            |_url, _event| Ok(()),
+        );
+
+        install_patch_1_then_move_to_patch_2(&tmp_dir)?;
+        assert_eq!(DOWNLOADS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let artifact = tmp_dir.path().join("patches/1/dlc.assets");
+        assert!(artifact.exists());
+
+        // Patch 1 is the running patch: reselected from disk.
+        assert_eq!(super::update(None)?, crate::UpdateStatus::UpdateInstalled);
+        assert_eq!(DOWNLOADS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        super::with_mut_state(|state| {
+            assert_eq!(state.next_boot_patch().map(|p| p.number), Some(1));
+            // Move away again, with nothing running, and reselect once more.
+            state.set_running_patch(None);
+            // Reselecting patch 1 forgot the never-booted stand-in 2.
+            let patch_2 = tmp_dir.path().join("patches/2/dlc.vmcode");
+            std::fs::create_dir_all(patch_2.parent().unwrap())?;
+            std::fs::write(&patch_2, b"patch 2")?;
+            state.lifecycle_mut().write_state(
+                2,
+                &crate::cache::lifecycle::PatchState::Installed {
+                    signature: None,
+                    size: 7,
+                    has_code_artifact: true,
+                },
+            )?;
+            state.lifecycle_mut().promote_to_next_boot(2, None)?;
+            Ok(())
+        })?;
+        assert_eq!(super::update(None)?, crate::UpdateStatus::UpdateInstalled);
+        assert_eq!(DOWNLOADS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(artifact.exists());
+        super::with_mut_state(|state| {
+            assert_eq!(state.next_boot_patch().map(|p| p.number), Some(1));
             Ok(())
         })
     }
