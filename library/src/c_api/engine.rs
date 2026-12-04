@@ -348,13 +348,14 @@ pub extern "C" fn shorebird_prepare_next_boot_patch() -> *mut c_char {
     )
 }
 
-/// The path to the patched assets directory for the patch that will boot on
+/// The path to the patched assets root directory (`patches/<N>/assets`,
+/// containing `manifest.json` and `files/`) for the patch that will boot on
 /// the next run of the app, or NULL if there is no next patch or it carries
 /// no patched assets. The caller must free the returned string with
 /// `shorebird_free_string`.
 ///
 /// Two asset mechanisms coexist. This is upstream's manifest one
-/// (`patches/N/assets/files`). The fork's own `dlc.assets` payload unpacks to
+/// (`patches/N/assets`). The fork's own `dlc.assets` payload unpacks to
 /// `patches/N/flutter_assets`, which the engine derives from the path
 /// `shorebird_prepare_next_boot_patch` returns; for it this returns NULL.
 /// After `shorebird_prepare_next_boot_patch` ran, the answer is the prepared

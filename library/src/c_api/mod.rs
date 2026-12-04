@@ -1366,7 +1366,12 @@ mod test {
         let c_dir = shorebird_next_boot_patch_assets_dir();
         let dir = to_rust(c_dir).unwrap();
         unsafe { shorebird_free_string(c_dir) };
-        let path = Path::new(&dir).join("a/b.txt");
+        let dir_path = Path::new(&dir);
+        // The engine's ShorebirdAssetResolver opens `<dir>/manifest.json` and
+        // `<dir>/files`; the returned dir must be that root.
+        assert!(dir_path.join("manifest.json").is_file());
+        assert!(dir_path.join("files").is_dir());
+        let path = dir_path.join("files/a/b.txt");
         assert_eq!(std::fs::read(path).unwrap(), BLOB);
     }
 
