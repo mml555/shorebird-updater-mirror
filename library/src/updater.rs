@@ -5162,7 +5162,6 @@ patch_verification: bogus_mode
                         asset_manifest: None,
                     }),
                     rolled_back_patch_numbers: None,
-                    crash_reporting_enabled: false,
                 })
             },
             |_url, dest: &Path, _resume_from: u64| {
