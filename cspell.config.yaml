@@ -90,6 +90,7 @@ words:
   - repr
   - reqwest
   - RESETHAND
+  - reselects
   - retryability
   - rlib
   - roundtrips
@@ -126,6 +127,7 @@ words:
   - swiftpm
   - symbolication
   - tombstoned
+  - tombstoning
   - ucontext
   - ureq
   - unbootable
