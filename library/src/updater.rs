@@ -1327,9 +1327,8 @@ fn download_and_install_patch(
 
         // Transition to `Downloaded`. The recorded size is the actual
         // on-disk byte count, not the server's Content-Length — chunked
-        // responses don't send the latter and the lifecycle relies on
-        // the state itself (not size comparisons) to distinguish
-        // complete from partial.
+        // responses don't send the latter. A later `decide_start` compares
+        // this size with the file on disk to catch a file cut short.
         with_mut_state(|state| {
             state
                 .lifecycle_mut()
